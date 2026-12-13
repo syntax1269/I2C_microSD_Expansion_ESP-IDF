@@ -272,10 +272,11 @@ void I2CmicroSD::recoverBus() {
   }
 }
 
-bool I2CmicroSD::begin(int sdaPin, int sclPin, uint8_t address, uint32_t clockHz) {
+bool I2CmicroSD::begin(int sdaPin, int sclPin, uint8_t address, uint32_t clockHz,
+                       i2c_port_t port) {
   if (_bus != nullptr) return false;  // call end() before re-binding a new bus
   i2c_master_bus_config_t cfg = {};
-  cfg.i2c_port = I2C_NUM_0;
+  cfg.i2c_port = port;
   cfg.sda_io_num = (gpio_num_t)sdaPin;
   cfg.scl_io_num = (gpio_num_t)sclPin;
   cfg.clk_source = I2C_CLK_SRC_DEFAULT;
@@ -891,7 +892,7 @@ uint16_t I2CmicroSD::adcPin(uint8_t pin) {
     _lastError = normalizeWire(err);
     return 0xFFFF;
   }
-  if (receiveBytes(_scratch, 3) < 2) {
+  if (receiveBytes(_scratch, 2) < 2) {
     _lastError = MICROSDEXP_INVALID;
     return 0xFFFF;
   }
@@ -1430,8 +1431,9 @@ bool I2CmicroSD::openWrite(const char *path) {
     int opErr = waitForOpComplete(doneBefore, I2CMICROSD_OP_TIMEOUT_MS);
     if (opErr == 0) {
       StatusFrame st;
-      (void)readStatus(st);
-      _baseWritten = st.result;
+      // A failed post-open STATUS leaves the frame unset; do not seed the
+      // commit baseline from stack bytes.
+      if (readStatus(st)) _baseWritten = st.result;
       _written = 0;
       _fileOpen = true;
       _readStarted = false;
@@ -1469,12 +1471,19 @@ bool I2CmicroSD::openRead(const char *path) {
     int opErr = waitForOpComplete(doneBefore, I2CMICROSD_OP_TIMEOUT_MS);
     if (opErr == 0) {
       uint8_t rerr = sendCmd(MICROSDEXP_CMD_READ, nullptr, 0, true);
-      if (rerr != 0) _lastError = MICROSDEXP_NO_FILE;
+      if (rerr != 0) {
+        // No stream was primed. Close the module's file and fail the open: a
+        // handle here would read as an empty file with no error.
+        (void)sendCmd(MICROSDEXP_CMD_CLOSE_FLUSH, nullptr, 0, true);
+        _fileOpen = false;
+        _readStarted = false;
+        _lastError = MICROSDEXP_NO_FILE;
+        return false;
+      }
       _readStarted = true;
       _fileOpen = true;
       _written = 0;
-      (void)readStatus(before);
-      _baseWritten = before.result;
+      if (readStatus(before)) _baseWritten = before.result;
       _lastError = MICROSDEXP_OK;
       return true;
     }
@@ -1522,6 +1531,7 @@ size_t I2CmicroSD::write(const uint8_t *buf, size_t len) {
     _lastError = MICROSDEXP_NO_FILE;
     return 0;
   }
+  if (_readStarted) { _lastError = MICROSDEXP_INVALID; return 0; }  // read handle
   // Append mode: each ≤64 B chunk is one atomic legacy APPEND (0x04).
   if (_appendMode) {
     size_t off = 0;
@@ -2063,6 +2073,7 @@ size_t I2CmicroSD::writeNow(const uint8_t *buf, size_t len) {
     _lastError = MICROSDEXP_NO_FILE;
     return 0;
   }
+  if (_readStarted) { _lastError = MICROSDEXP_INVALID; return 0; }  // read handle
   if (_appendMode) { _lastError = MICROSDEXP_INVALID; return 0; }
   if (len > I2CMICROSD_CHUNK_BYTES) len = I2CMICROSD_CHUNK_BYTES;
   StatusFrame st;

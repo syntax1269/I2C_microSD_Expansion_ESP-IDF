@@ -72,7 +72,7 @@ enum class CapABit : uint32_t {
 enum : uint32_t {
   MICROSDEXP_CAPB_PKT_CRC16      = (1UL << 16),
   MICROSDEXP_CAPB_FILE_CRC32     = (1UL << 17),
-  MICROSDEXP_CAPB_UTF8_NAMES     = (1UL << 22),  // reserved: no firmware sets it yet (N-001-B)
+  MICROSDEXP_CAPB_UTF8_NAMES     = (1UL << 22),  // reserved: no firmware sets it yet
   MICROSDEXP_CAPB_TWO_OPEN_FILES = (1UL << 23),
   MICROSDEXP_CAPB_EXFAT          = (1UL << 24),
   MICROSDEXP_CAPB_NEO_LOOP       = (1UL << 26)   // bit-bang NeoPixel loop profile (0x03)
@@ -137,7 +137,8 @@ class I2CmicroSD {
   // rest of the bus uses, or pass 0 for the 400 kHz default.
   bool begin(int sdaPin, int sclPin,
              uint8_t address = I2CMICROSD_DEFAULT_ADDRESS,
-             uint32_t clockHz = 400000);
+             uint32_t clockHz = 400000,
+             i2c_port_t port = I2C_NUM_0);  // controller for the new bus
   bool begin(i2c_master_bus_handle_t bus,
              uint8_t address = I2CMICROSD_DEFAULT_ADDRESS,
              uint32_t clockHz = 400000);
