@@ -28,6 +28,7 @@ idf.py build flash monitor
 |---|---|
 | [`BasicReadWrite`](BasicReadWrite/) | Verified 64 KB round trip with CRC-32 |
 | [`FileSizeCheck`](FileSizeCheck/) | Query the size, then read exactly that many bytes |
+| [`FilePosition`](FilePosition/) | Seek, tell, resume-open, 64-bit size and the storage-mode check |
 | [`OneShotFiles`](OneShotFiles/) | `writeText` / `appendText` / `appendFile` helpers |
 | [`CheckedQueries`](CheckedQueries/) | Checked `exists` / `fileSize` / `isDirectory` |
 | [`LongFileName`](LongFileName/) | Long names and nested directories |
@@ -86,3 +87,7 @@ These examples deliberately share a shape, so you can move between them:
 
 When an example finishes its work it calls `end()`; the destructor does the
 same, but the explicit call documents who owns the bus.
+
+---
+
+**Where to buy:** the assembled [I²C microSD Expansion Module](https://www.tindie.com/products/uniquediscoveries/i2c-microsd-expansion-module/) is available from Unique Discoveries on Tindie.

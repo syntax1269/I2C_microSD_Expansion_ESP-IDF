@@ -125,10 +125,12 @@ Capability discovery
    ``1F 0F 0F 00 00 00``.
 
    Feature bits are exposed as enumerators such as
-   ``MICROSDEXP_CAP_RENAME``, ``MICROSDEXP_CAP_CRC32`` and
-   ``MICROSDEXP_CAPB_EXFAT``. Bits beginning ``CAP`` are wire commands; ``CAPB``
-   bits describe algorithms and modes and set the high half of the mask, which
-   is what :cpp:func:`I2CmicroSD::supports` tests for.
+   ``MICROSDEXP_CAP_RENAME``, ``MICROSDEXP_CAP_CRC32`` and the legacy shifted
+   ``MICROSDEXP_CAPB_EXFAT``. Bits beginning ``CAP`` are wire commands;
+   ``CAPB`` bits describe algorithms and modes and carry the ``1 << (16 + N)``
+   shift for the legacy :cpp:func:`I2CmicroSD::supports` helper. New code uses
+   the typed ``CapABit`` / ``CapBBit`` enumerations with
+   :cpp:func:`I2CmicroSD::supportsA` and :cpp:func:`I2CmicroSD::supportsB`.
 
 .. cpp:function:: bool I2CmicroSD::capabilities(Capabilities *out)
 
@@ -138,8 +140,25 @@ Capability discovery
 
 .. cpp:function:: bool I2CmicroSD::supports(uint32_t featureBit) const
 
-   Answer from the cached frame. Safe on modules without the frame (returns
+   Legacy mask helper answering from the cached frame. Masks below ``1 << 16``
+   test bitmap A; masks at or above ``1 << 16`` test bitmap B shifted down by
+   16 (the ``MICROSDEXP_CAPB_*`` constants carry that offset). It cannot
+   address bitmap A bits 16..31. Safe on modules without the frame (returns
    ``false``).
+
+.. cpp:function:: bool I2CmicroSD::supportsA(CapABit bit) const
+.. cpp:function:: bool I2CmicroSD::supportsB(CapBBit bit) const
+
+   Test one bitmap bit with its wire bit number. ``CapABit`` names bitmap A
+   bits 16..31 (``CARD_PRESENT``, ``FILE_CRC32_BEGIN``, ``FILE_CRC32_RESULT``,
+   ``COPY_PROGRESS``); ``CapBBit`` names bitmap B bits (``PKT_CRC16``,
+   ``FILE_CRC32``, ``BLOCK_MODE_PERSIST``, ``BLOCK_ERASE_IOCTL``,
+   ``UTF8_NAMES``, ``TWO_OPEN_FILES``, ``EXFAT``, ``NEO_LOOP``). The scoped
+   enumerations reject wrong pairings at compile time: a ``CapBBit`` value
+   cannot reach ``supports()`` or ``supportsA()``, and a shifted
+   ``MICROSDEXP_CAPB_*`` mask cannot reach ``supportsB()``. For example,
+   ``supportsB(CapBBit::EXFAT)`` tests bitmap B bit 8. Safe on modules without
+   the frame (returns ``false``).
 
 .. cpp:function:: const char *I2CmicroSD::pinSlotName(uint8_t slot) const
 .. cpp:function:: const char *I2CmicroSD::pinName(uint8_t pin) const
@@ -159,13 +178,19 @@ File API
 
 .. cpp:function:: bool I2CmicroSD::openWrite(const char *path)
 .. cpp:function:: bool I2CmicroSD::openRead(const char *path)
+.. cpp:function:: bool I2CmicroSD::openReadWrite(const char *path)
 .. cpp:function:: bool I2CmicroSD::openAppend(const char *path)
 
-   Create/truncate and open for writing; open for reading; open for appending.
-   Only one file may be open per instance. Append mode commits each 64 B chunk
-   as an independent APPEND operation and needs no close. A call spanning
-   several chunks is not transactional: a failure returns ``false`` with the
-   earlier chunks already committed.
+   Create/truncate and open for writing; open for reading; open read/write
+   without truncating (creating a missing file); open for appending. Only one
+   file may be open per instance. Append mode commits each 64 B chunk as an
+   independent APPEND operation and needs no close. A call spanning several
+   chunks is not transactional: a failure returns ``false`` with the earlier
+   chunks already committed. ``openRead()`` and ``openReadWrite()`` do not
+   send ``READ`` until the first read call, so ``seek()`` can be called between
+   open and read. A read handle may only be read; a read/write handle accepts
+   both, and ``openReadWrite()`` restores the saved cursor when it reopens the
+   same path (clamped to the file size).
 
 .. cpp:function:: size_t I2CmicroSD::write(const uint8_t *buf, size_t len)
 .. cpp:function:: size_t I2CmicroSD::read(uint8_t *buf, size_t len)
@@ -190,6 +215,39 @@ File API
 
    Whether a file is open, and the handle owned by this instance. The C-style
    ``openFile()`` helpers fill that handle.
+
+Positioning and 64-bit size
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Requires firmware v19.12 or newer (capability bitmap A bits 2 and 3).
+
+.. cpp:function:: bool I2CmicroSD::seek(uint64_t offset, uint8_t origin = 0)
+
+   Move the cursor to ``offset`` from the start of the active file. Only
+   origin ``0`` is defined; other values fail locally with
+   ``MICROSDEXP_INVALID``. A closed handle fails locally with
+   ``MICROSDEXP_NO_FILE`` and an append handle with ``MICROSDEXP_INVALID``.
+   The module refuses a seek while a read stream is active and a seek past EOF
+   on a write or read/write handle; a read handle may seek past EOF and the
+   next read then returns 0 bytes.
+
+.. cpp:function:: bool I2CmicroSD::tell(uint64_t *cursor)
+
+   Read the module's cursor (8 bytes, little-endian). Always queries the bus;
+   valid with no file open (returns the last cursor).
+
+.. cpp:function:: uint64_t I2CmicroSD::position()
+
+   Cached cursor. Returns it without bus traffic while the cache is fresh
+   (at most 5 s old); otherwise refreshes with ``tell()``. Returns 0 if the
+   cursor is unknown.
+
+.. cpp:function:: uint64_t I2CmicroSD::fileSize64(const char *path)
+.. cpp:function:: bool I2CmicroSD::fileSize64(const char *path, uint64_t *out)
+
+   64-bit size query (``FILE_SIZE64``, 0x3F); 0 when the file is missing. The
+   checked form returns ``true`` only when the module answered.
+   ``fileSize()`` (0x05) remains as a deprecated 32-bit query.
 
 One-shot helpers
 ~~~~~~~~~~~~~~~~
@@ -249,6 +307,7 @@ Directories and queries
 
 .. cpp:function:: bool I2CmicroSD::exists(const char *path, bool *out)
 .. cpp:function:: bool I2CmicroSD::fileSize(const char *path, uint32_t *out)
+.. cpp:function:: bool I2CmicroSD::fileSize64(const char *path, uint64_t *out)
 .. cpp:function:: bool I2CmicroSD::isDirectory(const char *path, bool *out)
 
    Checked forms: return ``true`` only when the module answered, and write the
@@ -462,7 +521,8 @@ Non-blocking API
 .. cpp:struct:: MicroSDExpOp
 
    Token returned by a ``begin*()`` call and passed to ``pollOp()``. Treat it as
-   opaque.
+   opaque. A finished token is latched: ``pollOp()`` records the result on the
+   token and later polls return it without another STATUS read.
 
 .. cpp:function:: bool I2CmicroSD::beginOpenWrite(const char *path, MicroSDExpOp &op)
 .. cpp:function:: bool I2CmicroSD::beginOpenRead(const char *path, MicroSDExpOp &op)
@@ -475,14 +535,17 @@ Non-blocking API
    :cpp:func:`I2CmicroSD::format`: ``0`` auto, ``1`` force FAT, ``2`` force
    exFAT; other values are rejected locally.
 
-.. cpp:function:: int I2CmicroSD::pollOp(const MicroSDExpOp &op)
+.. cpp:function:: int I2CmicroSD::pollOp(MicroSDExpOp &op)
 
-   Perform exactly one STATUS read. Returns ``MICROSDEXP_ASYNC_BUSY`` (-1) while
-   the operation is in flight, ``MICROSDEXP_ASYNC_OK`` (0) when it completed, a
+   Poll the operation the token names; it never sleeps. While the operation runs,
+   each call performs exactly one STATUS read. Returns ``MICROSDEXP_ASYNC_BUSY``
+   (-1) while it is in flight, ``MICROSDEXP_ASYNC_OK`` (0) when it completed, a
    module error code (1..6), or ``MICROSDEXP_ASYNC_IOERR`` (-2) when the STATUS
-   read itself failed. A finished read open answers ``MICROSDEXP_ASYNC_IOERR``
-   too when its first ``READ`` prime is NACKed: the file is closed and
-   ``lastError()`` stays ``NO_FILE``.
+   read itself failed; a failed read leaves the operation pending. A finished
+   token is latched: later polls return the same result without another STATUS
+   read, so a later operation's frame cannot answer an earlier token. A finished
+   read open answers ``MICROSDEXP_ASYNC_IOERR`` too when its first ``READ`` prime
+   is NACKed: the file is closed and ``lastError()`` stays ``NO_FILE``.
 
 .. cpp:function:: size_t I2CmicroSD::writeNow(const uint8_t *buf, size_t len)
 .. cpp:function:: size_t I2CmicroSD::readNow(uint8_t *buf, size_t len)

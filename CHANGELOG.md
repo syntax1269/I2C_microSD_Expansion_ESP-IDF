@@ -4,6 +4,76 @@ All notable changes to the ESP-IDF component are recorded here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 component uses [semantic versioning](https://semver.org/).
 
+## [0.1.10] - 2026-12-17
+
+### Added
+
+- **Typed bitmap-B bits: `CapBBit` and `supportsB(CapBBit)`.** Bitmap B uses
+  wire bit numbers (`EXFAT` = bit 8, `BLOCK_MODE_PERSIST` = bit 4,
+  `NEO_LOOP` = bit 10). `supportsB()` now takes `CapBBit`, so a legacy shifted
+  `MICROSDEXP_CAPB_*` mask or a `CapABit` value fails to compile. The legacy
+  shifted masks remain for `supports()`, whose mapping is stated once in the
+  protocol reference next to the wire-numbered tables.
+- **`MICROSDEXP_CAPB_BLOCK_MODE_PERSIST` and
+  `MICROSDEXP_CAPB_BLOCK_ERASE_IOCTL`** legacy `supports()` masks.
+
+### Fixed
+
+- **Documentation and example use bitmap B wire bit numbers** (`bit 8` for
+  exFAT, `bit 6` for `UTF8_NAMES`). The basic example calls
+  `supportsB(CapBBit::EXFAT)` and `supportsB(CapBBit::UTF8_NAMES)`.
+
+## [0.1.9] - 2026-12-17
+
+### Fixed
+
+- **A finished async token is latched.** `pollOp()` stores the completion result
+  on the `MicroSDExpOp` token and returns it on later polls without reading a
+  STATUS frame, so a later operation's frame cannot answer an earlier token. A
+  failed STATUS read still leaves the operation pending. `pollOp()` takes the
+  token by non-const reference because the library writes the latch.
+
+## [0.1.8] - 2026-12-17
+
+### Added
+
+- **Wrong-mode guard for file-tier calls.** When the cached CAPABILITIES frame
+  reports raw block mode (byte 21 != 0), every file, directory, query, format
+  and positioning call fails locally with `MICROSDEXP_WRONG_MODE` (11) before
+  any bus traffic: `openWrite()`, `openRead()`, `openReadWrite()`,
+  `openAppend()`, `exists()`, `isDirectory()`, `fileSize()`, `fileSize64()`,
+  `listDir()`, `format()`, `seek()`, `tell()`, `position()`, `mkdir()`,
+  `rmdir()`, `remove()`, the legacy query/append path and the async
+  `beginOpen*()` / `beginFormat()` / `beginQuery()` calls. There is no
+  raw-sector API in this port; a module without a capability frame keeps the
+  old behaviour.
+- **`examples/FilePosition`** teaching example: `openReadWrite()`,
+  `seek()`, `tell()`, `position()`, `fileSize64()` and the storage-mode check.
+
+## [0.1.7] - 2026-12-17
+
+### Added
+
+- **SEEK / TELL / OPEN_RDWR / FILE_SIZE64 (firmware v19.12+).**
+  `openReadWrite()` opens a read/write handle without truncating (creating a
+  missing file) and resumes the saved cursor when it reopens the same path.
+  `seek(offset, origin)` moves the cursor from the start of the file, with
+  64-bit offsets. `tell(&cursor)` reads the 8-byte cursor from the module and
+  `position()` returns a cached cursor that refreshes with `TELL` after a 5 s
+  idle gap. `fileSize64(path)` and `fileSize64(path, &size)` return the full
+  64-bit size; `fileSize()` (0x05) stays as a deprecated 32-bit query. The new
+  calls are refused locally with `MICROSDEXP_UNSUPPORTED` when the cached
+  capability frame does not advertise bitmap A bit 2 (`SEEK`) or bit 3
+  (`TELL`). In raw storage mode the module NACKs the new commands like the
+  other file commands.
+
+### Changed
+
+- **Lazy read priming.** `openRead()` (and `beginOpenRead()` / `pollOp()`) no
+  longer sends `READ` at open time; the first `read()` or `readNow()` primes
+  the stream. This lets `openRead()` -> `seek()` -> `read()` work and keeps
+  read-only handles refusing `write()`.
+
 ## [0.1.6] - 2026-12-15
 
 ### Added

@@ -20,6 +20,8 @@ product can move between hosts without relearning the storage layer. The
 [Zephyr](https://github.com/syntax1269/I2C_microSD_Expansion_Zephyr) port exposes
 the same wire protocol in C.
 
+**Where to buy:** the assembled [I²C microSD Expansion Module](https://www.tindie.com/products/uniquediscoveries/i2c-microsd-expansion-module/) is available from Unique Discoveries on Tindie.
+
 ---
 
 ## Why use the module?
@@ -247,7 +249,7 @@ Not every module revision implements every command. Ask instead of guessing:
 Capabilities caps;
 if (microSDexp.capabilities(&caps)) {
   ESP_LOGI(TAG, "protocol %d, max open files %d", caps.rev, caps.maxOpenFiles);
-  if (microSDexp.supports(MICROSDEXP_CAPB_EXFAT)) { /* ... */ }
+  if (microSDexp.supportsB(CapBBit::EXFAT)) { /* ... */ }
 }
 ```
 
@@ -378,6 +380,7 @@ Every example is a standalone project under [`examples/`](examples/).
 | `basic` | Guided tour: identity, capabilities, diagnostics, bus modes |
 | `BasicReadWrite` | 64 KB round trip with CRC-32 |
 | `FileSizeCheck` | Query size, read exactly that many bytes |
+| `FilePosition` | `openReadWrite` / `seek` / `tell` / `position` / `fileSize64` and the storage-mode check |
 | `OneShotFiles` | `writeText` / `appendText` / `appendFile` |
 | `CheckedQueries` | Checked query overloads |
 | `LongFileName` | Long names and nested directories |
@@ -429,7 +432,7 @@ More detail in the [wiki](wiki/Home.md), especially
 ## Documentation
 
 * API reference and build notes: [docs/index.rst](docs/index.rst) —
-  published at <https://i2c-microsd-expansion.readthedocs.io/>
+  published at <https://i2c-microsd-expansion-esp-idf.readthedocs.io/>
 * Ready-to-run projects: [examples/](examples/)
 * Deeper technical notes: [wiki/Home.md](wiki/Home.md)
 

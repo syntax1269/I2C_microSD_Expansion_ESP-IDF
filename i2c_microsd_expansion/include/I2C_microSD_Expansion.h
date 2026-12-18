@@ -31,7 +31,8 @@ typedef enum {
   MICROSDEXP_OVERFLOW,        // module RX buffers full
   MICROSDEXP_TIMEOUT,         // Operation timed out
   MICROSDEXP_NO_CARD,         // No card inserted
-  MICROSDEXP_UNSUPPORTED      // Module does not implement the command
+  MICROSDEXP_UNSUPPORTED,     // Module does not implement the command
+  MICROSDEXP_WRONG_MODE       // Cached capability mode does not permit this operation
 } MicroSDExpError;
 
 // ---- Capability discovery ------------------------------------------------
@@ -49,10 +50,11 @@ struct Capabilities {
 };
 
 // Bitmap A (wire commands). Reserved bits read 0 and must be ignored.
-// Bits 0..15 are plain masks for supports(). Bits 16..31 are NOT: bitmap A's
-// 24..27 are numerically bitmap B's 8..11, so a plain mask there means bitmap B
-// (1<<24 is EXFAT, 1<<26 is NEO_LOOP). Those four bits are named by CapABit and
-// read with supportsA().
+// supports() is the legacy mask helper: bits 0..15 select bitmap A, and bits
+// 16..31 select bitmap B shifted down by 16. Bitmap A bits 16..31 therefore
+// cannot be passed as plain masks (they collide with bitmap B's low bits);
+// they are named by CapABit and read with supportsA(). New code should use
+// supportsA()/supportsB() and the typed CapABit/CapBBit enumerations.
 enum : uint32_t {
   MICROSDEXP_CAP_RENAME          = (1UL << 0),
   MICROSDEXP_CAP_ATOMIC_REPLACE  = (1UL << 1),
@@ -62,22 +64,41 @@ enum : uint32_t {
 };
 
 // Bitmap A bits 16..31, in wire numbering. The type exists so one of these
-// cannot be handed to supports(), which would answer it from bitmap B.
+// cannot be handed to supports() or supportsB(), which would answer from the
+// wrong bitmap.
 enum class CapABit : uint32_t {
   CARD_PRESENT      = (1UL << 24),  // CMD 0x39
   FILE_CRC32_BEGIN  = (1UL << 25),  // CMD 0x54
   FILE_CRC32_RESULT = (1UL << 26),  // CMD 0x55
   COPY_PROGRESS     = (1UL << 27)   // CMD 0x56
 };
-// Bitmap B (algorithms / modes / features, not commands). The 1<<16 offset
-// tells supports() to test bitmap B instead of bitmap A.
+
+// Bitmap B (algorithms / modes / features, not commands), in wire numbering.
+// Pass these only to supportsB(); the parameter type stops a CapBBit value
+// from reaching supports()/supportsA() and stops a legacy CAPB_* value from
+// reaching supportsB().
+enum class CapBBit : uint32_t {
+  PKT_CRC16          = (1UL << 0),
+  FILE_CRC32         = (1UL << 1),
+  BLOCK_MODE_PERSIST = (1UL << 4),
+  BLOCK_ERASE_IOCTL  = (1UL << 5),  // reserved: not advertised
+  UTF8_NAMES         = (1UL << 6),  // reserved: no firmware sets it yet
+  TWO_OPEN_FILES     = (1UL << 7),
+  EXFAT              = (1UL << 8),
+  NEO_LOOP           = (1UL << 10)  // bit-bang NeoPixel loop profile (0x03)
+};
+
+// Legacy shifted masks for supports(): bitmap B bit N is (1UL << (16 + N)).
+// Kept for existing code; use CapBBit with supportsB() in new code.
 enum : uint32_t {
-  MICROSDEXP_CAPB_PKT_CRC16      = (1UL << 16),
-  MICROSDEXP_CAPB_FILE_CRC32     = (1UL << 17),
-  MICROSDEXP_CAPB_UTF8_NAMES     = (1UL << 22),  // reserved: no firmware sets it yet
-  MICROSDEXP_CAPB_TWO_OPEN_FILES = (1UL << 23),
-  MICROSDEXP_CAPB_EXFAT          = (1UL << 24),
-  MICROSDEXP_CAPB_NEO_LOOP       = (1UL << 26)   // bit-bang NeoPixel loop profile (0x03)
+  MICROSDEXP_CAPB_PKT_CRC16          = (1UL << 16),  // B0
+  MICROSDEXP_CAPB_FILE_CRC32         = (1UL << 17),  // B1
+  MICROSDEXP_CAPB_BLOCK_MODE_PERSIST = (1UL << 20),  // B4
+  MICROSDEXP_CAPB_BLOCK_ERASE_IOCTL  = (1UL << 21),  // B5
+  MICROSDEXP_CAPB_UTF8_NAMES         = (1UL << 22),  // B6, reserved
+  MICROSDEXP_CAPB_TWO_OPEN_FILES     = (1UL << 23),  // B7
+  MICROSDEXP_CAPB_EXFAT              = (1UL << 24),  // B8
+  MICROSDEXP_CAPB_NEO_LOOP           = (1UL << 26)   // B10
 };
 
 // File handle returned by openFile(). One active file per I2CmicroSD instance.
@@ -96,10 +117,13 @@ struct MicroSDExpFile {
 
 // ---- Non-blocking API types ----------------------------------------------
 // A token returned by a begin*() call; pass it to pollOp() from loop().
+// A finished token is latched: pollOp() records the result and returns it on
+// later calls without reading another STATUS frame.
 struct MicroSDExpOp {
   uint8_t doneBefore;   // opDone captured before the command was submitted
   uint8_t kind;         // one of MICROSDEXP_OP_* (informational)
-  uint8_t reserved[2];
+  uint8_t complete;     // 1 once result is latched
+  int8_t  result;       // latched module error code, 0 = MICROSDEXP_ASYNC_OK
 };
 
 typedef enum {
@@ -164,9 +188,9 @@ class I2CmicroSD {
   // Capability frame. Cached by begin(); a module that does not implement it
   // is non-fatal and reports MICROSDEXP_UNSUPPORTED (not INVALID).
   bool capabilities(Capabilities *out);
-  bool supports(uint32_t featureBit) const;  // bitmap A 0..15, bitmap B 16..31
+  bool supports(uint32_t featureBit) const;  // legacy: A bits 0..15, B as 1<<(16+N)
   bool supportsA(CapABit bit) const;         // bitmap A 16..31 (wire numbering)
-  bool supportsB(uint32_t bitMask) const;    // bitmap B, its own bits (1<<8 = EXFAT)
+  bool supportsB(CapBBit bit) const;         // bitmap B 0..15 (wire numbering)
   // Pin layout from CAPABILITIES bytes 23..29. pinSlotName() takes wire slot
   // 0..5 (PA5, ID 2, ID 3, PA0, PA1, PA4); pinName() takes a logical pin ID.
   // pinModeMask() returns the effective valid-mode bitmask, and
@@ -188,7 +212,12 @@ class I2CmicroSD {
 
   // ---- Async file core ----
   bool openWrite(const char *path);   // create/truncate and open for write
-  bool openRead(const char *path);    // open for read
+  bool openRead(const char *path);    // open for read (stream primes on first read)
+  // OPEN_RDWR (0x3E): open read/write without truncating; creates a missing
+  // file. Opening the same path as the previously closed file resumes the
+  // module's saved cursor (clamped to the file size); a different path starts
+  // at 0. Both read() and write() are allowed on the handle.
+  bool openReadWrite(const char *path);
   // Append mode commits each 64 B chunk as its own operation; a multi-chunk
   // call is not transactional and can leave a committed prefix on failure.
   bool openAppend(const char *path);
@@ -196,6 +225,35 @@ class I2CmicroSD {
   size_t read(uint8_t *buf, size_t len);
   bool sync();                        // wait until all writes are committed to card
   bool close();                       // close the open file
+
+  // ---- Positioning and 64-bit size (firmware v19.12+) ----
+  // SEEK (0x3C): move the cursor to `offset` from the start of the active
+  // file. Only origin 0 is defined; any other origin value fails locally with
+  // MICROSDEXP_INVALID. A closed handle fails locally with MICROSDEXP_NO_FILE
+  // and an append handle with MICROSDEXP_INVALID. The module refuses a seek
+  // while a read stream has unread data or has not reached EOF, a seek past
+  // EOF on a write or read/write handle (`offset == file size` is allowed),
+  // and a seek past EOF on a read handle is permitted (the next read reports
+  // EOF with 0 bytes). On success the cursor cache is set to `offset` and any
+  // active read stream is forgotten so the next read primes a fresh stream.
+  bool seek(uint64_t offset, uint8_t origin = MICROSDEXP_SEEK_ORIGIN_START);
+  // TELL (0x3D): read the module's 8-byte little-endian cursor. Always
+  // queries the module. Valid with no file open (returns the last cursor).
+  // `cursor` must be non-null. Returns false on a failed or short reply with
+  // lastError() set.
+  bool tell(uint64_t *cursor);
+  // Cached cursor: no bus traffic while the cache is fresh (<= 5 s). After an
+  // idle gap of more than 5 s, or when the cache is invalid, it refreshes with
+  // TELL and returns the cached value if the query fails. Returns 0 when the
+  // cursor is unknown. The module is authoritative; after a read the cache is
+  // invalid because read prefetch advances the module cursor.
+  uint64_t position();
+  // FILE_SIZE64 (0x3F): 64-bit file size for FAT and exFAT; 0 for a missing
+  // file (same convention as fileSize(0x05)). The checked variant returns
+  // true only when the query completed and leaves *out at 0 on failure.
+  // fileSize(0x05) stays available as a deprecated 32-bit query.
+  uint64_t fileSize64(const char *path);
+  bool fileSize64(const char *path, uint64_t *out);
 
   // One-shot helpers: open, write, commit and close in a single call. The
   // text forms take a NUL-terminated string (no length argument needed).
@@ -332,14 +390,24 @@ class I2CmicroSD {
   MicroSDExpFile *activeFile();
 #if !I2CMICROSD_NO_ASYNC
   // ---- Non-blocking API (never sleeps; call from loop) --------------------
-  // Each begin*() submits one command and returns immediately; pollOp() does
-  // a single STATUS read. Only one async operation may be pending at a time.
+  // Each begin*() submits one command and returns immediately; pollOp() reads
+  // STATUS while busy and returns the latched result once it completes. Only
+  // one async operation may be pending at a time.
   bool beginOpenWrite(const char *path, MicroSDExpOp &op);
   bool beginOpenRead(const char *path, MicroSDExpOp &op);
   bool beginClose(MicroSDExpOp &op);
   bool beginFormat(uint8_t mode, MicroSDExpOp &op);
   bool beginQuery(uint8_t cmd, const char *path, MicroSDExpOp &op);
-  int  pollOp(const MicroSDExpOp &op);
+  /// STATUS poll for the operation `op` names. Never sleeps.
+  ///
+  /// @param op token from a begin*() on this instance; the library writes its
+  ///        completion latch
+  /// @return BUSY (-1) while running, OK (0) or a module error code once
+  ///         finished, IOERR (-2) when the STATUS read failed (the operation
+  ///         stays pending)
+  /// @note A finished token keeps returning its latched result without another
+  ///       STATUS read, so a later operation's frame cannot answer it.
+  int  pollOp(MicroSDExpOp &op);
   // Move only what the module can accept right now (no waiting).
   size_t writeNow(const uint8_t *buf, size_t len);
   size_t readNow(uint8_t *buf, size_t len);
@@ -361,6 +429,9 @@ class I2CmicroSD {
   bool submitOpenCmd(uint8_t cmd, const char *path, MicroSDExpOp &op, uint8_t kind);
   bool _asyncPending;
 #endif
+  // True when the cached capability frame does not report raw block mode.
+  // Sets MICROSDEXP_WRONG_MODE and returns false otherwise; no bus traffic.
+  bool fileModeAllowed();
   // Mutating housekeeping commands must not disturb an open file or an op.
   bool housekeepingAllowed();
   uint8_t  _addr;
@@ -393,7 +464,12 @@ class I2CmicroSD {
   MicroSDExpFile _activeFile;
 #endif
   bool _appendMode;
-  bool _readStarted;
+  bool _readStarted;      // read stream primed (CMD_READ sent)
+  bool _readOnly;         // handle opened by openRead(): writes are refused
+  bool _readWrite;        // handle opened by openReadWrite(): reads allowed
+  bool _cursorValid;      // cached cursor below is usable
+  uint64_t _cursor;
+  uint32_t _cursorMs;     // msNow() at the last cursor update
   bool _wireBegun;
   uint8_t _wireErrLast;
   i2c_master_bus_handle_t _bus;   // NULL unless begin() created the bus
