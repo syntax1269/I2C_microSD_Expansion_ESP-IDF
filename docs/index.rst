@@ -36,7 +36,8 @@ Why use the module?
 * **Committed data by default.** ``close()`` and ``sync()`` return only after
   the module reports the data written to the card, so a clean restart sees it.
   This is not a power-failure transaction guarantee: a cut during card-internal
-  flash work or a FAT metadata update can still damage the filesystem.
+  flash work or a FAT metadata update can still damage the filesystem and may
+  require filesystem repair or a reformat.
 * **Bounded resources.** Fixed buffers, no ``String``, no heap allocation in the
   library. RAM use is visible in the map file.
 * **More than storage.** Up to six expansion pins with per-pin names and
@@ -49,11 +50,14 @@ Why use the module?
 Requirements
 ------------
 
-* ESP-IDF 5.2 or newer, C++17, and an ESP32, ESP32-S3, ESP32-C3 or other
-  ESP32-family target.
+* ESP-IDF 5.2 or newer (tested on ESP-IDF 5.4.5), C++17, and an ESP32,
+  ESP32-S3, ESP32-C3 or other ESP32-family target.
 * An I²C microSD Expansion module with a microSD card (FAT16, FAT32 or exFAT,
   or a card the module can format in place — no PC needed).
-* SDA, SCL, GND and power. The module handles 3.3 V and 5 V bus logic and has
+* SDA, SCL, GND and power. SDA/SCL are level-translated (external side
+  VIN-referenced, MCU side 3.3 V) so 3.3 V and 5 V host logic is accepted; the
+  expansion pins are direct 3.3 V MCU pins and not 5 V tolerant (absolute
+  maximum VDD + 0.3 V = 3.6 V at 3.3 V). The module has
   3.3 kΩ pull-ups fitted.
 
 Installation
@@ -82,6 +86,21 @@ GND           GND
 
 Pass the pins to ``begin()``. The component creates the bus for you, and it
 never reconfigures pins you did not give it.
+
+Version and verification
+------------------------
+
+``ports.json`` at the repository root is the authoritative release version for
+this port. ``i2c_microsd_expansion/idf_component.yml`` is the package and
+registry manifest synchronized with it by ``scripts/validate_versions.py``;
+``docs/conf.py`` and ``CHANGELOG.md`` mirror the same number.
+
+Declared minimum: ESP-IDF 5.2, the first release with the
+``driver/i2c_master.h`` API used here. Tested version: ESP-IDF 5.4.5.
+Host-side error-path tests (``tests/host/test_transaction_errors.cpp``, 8 tests)
+run with a host C++17 compiler against stub headers; see
+``tests/host/README.md`` for the command and what they prove. They do not
+replace an ESP-IDF build or a bench run with a module.
 
 Design notes
 ------------

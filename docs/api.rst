@@ -115,14 +115,15 @@ Capability discovery
    Raw mode persists in EEPROM; restore file mode only after unmounting and
    syncing any host filesystem, or when none was mounted.
 
-   ``pinNameScheme`` is byte 23: ``0`` names the slots PA5, PB2, PB3, PA0,
-   PA1, PA4; ``1`` names them PA5, PA6, PA7, PA0, PA1, PA4. The six
-   ``pinValidModes`` bytes are offsets 24..29 in ``PIN_MODE_READ`` wire order
-   (PA5, ID 2, ID 3, PA0, PA1, PA4). Bit ``m`` is set when mode ``m`` is valid
-   for that pin; zero means absent. A frame that leaves these bytes zero uses
-   the fallback by pin count: six pins are scheme 1 with masks
-   ``1F 1D 1D 0D 0F 1F``; three pins are scheme 0 with masks
-   ``1F 0F 0F 00 00 00``.
+   ``pinNameScheme`` is byte 23 and is always ``1`` (logical IDs 0=PA0,
+   1=PA1, 2=PA6, 3=PA7, 4=PA4, 5=PA5); any other value is normalized to
+   ``1``. The six ``pinValidModes`` bytes are offsets 24..29 in ````PIN_MODE_READ````
+   wire order (PA5, PA6, PA7, PA0, PA1, PA4). Bit ``m`` is set when mode ``m``
+   is valid for that pin; zero means absent. Any non-zero mask block is
+   authoritative for all six slots. A frame that leaves these bytes zero uses
+   the six-pin fallback for count 6 (masks ``1F 1D 1D 0D 0F 1F``) and reports
+   scheme ``1`` with all masks ``0x00`` for any other count. A missing or
+   invalid capability frame uses scheme ``1`` with mask ``1F`` on every slot.
 
    Feature bits are exposed as enumerators such as
    ``MICROSDEXP_CAP_RENAME``, ``MICROSDEXP_CAP_CRC32`` and the legacy shifted
@@ -169,9 +170,10 @@ Capability discovery
    slot 0..5; ``pinName()`` takes a logical pin ID (``MICROSDEXP_PIN_*``).
    ``pinModeMask()`` returns the effective valid-mode bitmask for a logical pin,
    and ``pinSupportsMode()`` tests whether a mode is valid. They return
-   ``nullptr`` / ``0`` / ``false`` for an unknown slot or pin. Without a
-   capability frame, the legacy PA5/PB2/PB3/PA0/PA1/PA4 names and the baseline
-   modes are used.
+   ``nullptr`` / ``0`` / ``false`` for an unknown slot or pin. Logical IDs map
+   0=PA0, 1=PA1, 2=PA6, 3=PA7, 4=PA4, 5=PA5; scheme is always 1. Without a
+   valid capability frame, scheme 1 names and mask ``1F`` on every slot allow
+   modes 0..4 locally.
 
 File API
 --------
@@ -262,7 +264,7 @@ One-shot helpers
    keep their zero bytes. Use the streaming API above for large files or
    incremental writes.
 
-   For the append forms, only the per-chunk commits are guaranteed: a payload
+   For the append forms, only the per-chunk commits are defined: a payload
    larger than one 64 B chunk can be left partially appended when a call fails.
    The return value reports the failure; use ``write()`` if you need the number
    of bytes accepted.
@@ -307,7 +309,6 @@ Directories and queries
 
 .. cpp:function:: bool I2CmicroSD::exists(const char *path, bool *out)
 .. cpp:function:: bool I2CmicroSD::fileSize(const char *path, uint32_t *out)
-.. cpp:function:: bool I2CmicroSD::fileSize64(const char *path, uint64_t *out)
 .. cpp:function:: bool I2CmicroSD::isDirectory(const char *path, bool *out)
 
    Checked forms: return ``true`` only when the module answered, and write the
@@ -412,22 +413,19 @@ Expansion pins and bit-bang
    input with pull-up, ``4`` analog input. A nonzero ``writePin`` value means
    high. After selecting PWM, call ``pwmWrite()`` with a duty of ``0..255``.
 
-   Pin IDs are ``MICROSDEXP_PIN_PA5`` (5), ID 2 (``PB2`` or ``PA6``), ID 3
-   (``PB3`` or ``PA7``), ``PA0`` (0), ``PA1`` (1) and ``PA4`` (4); ID 7 is
-   reserved. The valid modes and names are board-specific and come from the
+   Pin IDs are ``MICROSDEXP_PIN_PA5`` (5), ID 2 = PA6, ID 3 = PA7,
+   ``PA0`` (0), ``PA1`` (1) and ``PA4`` (4); ID 7 is reserved. The six-pin
+   layout is the only supported layout; modes and names come from the
    capability frame:
 
-   * three-pin layout (PA5, PB2, PB3): PA5 accepts all five modes and has an
-     ADC read command; PB2 accepts digital and PWM; PB3 accepts digital and
-     threshold-only PWM; PA0, PA1 and PA4 are absent.
-   * six-pin layout (PA5, PA6, PA7, PA0, PA1, PA4): PA5 and PA4 accept all
-     five modes and have ADC read commands; PA6 and PA7 accept digital and
-     analog input but no PWM (no ADC read command); PA0 is digital only; PA1
-     accepts digital and PWM.
+   * PA5 and PA4 accept all five modes and have ADC read commands.
+   * PA6 and PA7 accept digital and analog input but no PWM (no ADC read
+     command).
+   * PA0 is digital only; PA1 accepts digital and PWM.
 
    The library validates the mode against ``pinSupportsMode()`` and rejects an
-   absent pin or unsupported mode locally with ``MICROSDEXP_INVALID``. On the
-   six-pin layout ``pwmWrite()`` therefore rejects PA6 and PA7 as well as PA0.
+   absent pin or unsupported mode locally with ``MICROSDEXP_INVALID``.
+   ``pwmWrite()`` therefore rejects PA6, PA7 and PA0.
    Modes apply in module RAM immediately. Repeating the same mode is a
    library-side no-op: no bus transaction, no EEPROM write.
 
@@ -435,8 +433,8 @@ Expansion pins and bit-bang
 .. cpp:function:: bool I2CmicroSD::readAllPinModes(uint8_t modes[6])
 
    Read the current modes. ``readAllPinModes()`` answers six bytes in wire-slot
-   order: PA5, ID 2, ID 3, PA0, PA1, PA4. ID 2 and ID 3 are PB2/PB3 on scheme 0
-   and PA6/PA7 on scheme 1; use ``pinSlotName()`` for the board's names.
+   order: PA5, PA6, PA7, PA0, PA1, PA4. ID 2 and ID 3 are PA6 and PA7; use
+   ``pinSlotName()`` for the resolved names.
    ``0xFF`` means the pin is absent on this board. ``readPinMode()`` maps a
    logical pin ID to its slot and sets ``*mode`` to ``0xFF`` for an unknown
    pin.
@@ -531,7 +529,9 @@ Non-blocking API
 .. cpp:function:: bool I2CmicroSD::beginQuery(uint8_t cmd, const char *path, MicroSDExpOp &op)
 
    Submit one command and return immediately. Only one asynchronous operation
-   may be pending at a time. ``beginFormat()`` accepts the same modes as
+   may be pending at a time. While an async operation is pending, synchronous
+   queries and ``listDir()`` are refused locally with ``MICROSDEXP_INVALID`` and
+   send no bus traffic. ``beginFormat()`` accepts the same modes as
    :cpp:func:`I2CmicroSD::format`: ``0`` auto, ``1`` force FAT, ``2`` force
    exFAT; other values are rejected locally.
 

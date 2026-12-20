@@ -45,7 +45,7 @@ struct Capabilities {
   uint8_t  expansionPinCount, cardDetectPresent, maxOpenFiles;
   uint8_t  currentStorageMode;  // 0 = file mode, 1 = raw block mode
   uint8_t  maxFileName;         // per-component limit for VFS statvfs.f_namemax
-  uint8_t  pinNameScheme;       // 0 = PA5/PB2/PB3/PA0/PA1/PA4; 1 = PA5/PA6/PA7/PA0/PA1/PA4
+  uint8_t  pinNameScheme;       // always 1: PA5/PA6/PA7/PA0/PA1/PA4
   uint8_t  pinValidModes[6];    // per wire slot: bit m = mode m valid (0 = absent)
 };
 
@@ -195,7 +195,9 @@ class I2CmicroSD {
   // 0..5 (PA5, ID 2, ID 3, PA0, PA1, PA4); pinName() takes a logical pin ID.
   // pinModeMask() returns the effective valid-mode bitmask, and
   // pinSupportsMode() tests it. A frame with all masks zero uses the layout
-  // fallback by expansion pin count; without a frame, known pins allow 0..4.
+  // fallback: count 6 uses the six-pin table, and any other count reports
+  // every pin absent. Without a frame, scheme 1 and mask 0x1F on every slot
+  // allow modes 0..4 locally.
   const char *pinSlotName(uint8_t slot) const;      // nullptr if slot > 5
   const char *pinName(uint8_t pin) const;           // nullptr if unknown pin ID
   uint8_t pinModeMask(uint8_t pin) const;           // 0 = absent / unknown pin
@@ -301,8 +303,7 @@ class I2CmicroSD {
   uint32_t moduleClockHz();                           // measured CPU Hz, 0 on error (0x1B)
   // Current mode of the six expansion pins (CMD_PIN_MODE_READ, 0x1E).
   // Response order is wire slots 0..5: PA5, ID 2, ID 3, PA0, PA1, PA4.
-  // ID 2/3 are PB2/PB3 on scheme 0 and PA6/PA7 on scheme 1; pinSlotName()
-  // resolves the name from the capability frame. Each byte is 0..4 (see
+  // ID 2/3 are PA6/PA7; pinSlotName() resolves the name. Each byte is 0..4 (see
   // MICROSDEXP_PIN_MODE_*) or 0xFF = pin absent on this board.
   // readPinMode() maps the logical pin ID (MICROSDEXP_PIN_*) to its slot;
   // unknown pins return false and *mode = MICROSDEXP_PIN_MODE_INVALID.
@@ -361,7 +362,7 @@ class I2CmicroSD {
   // PWM output: put the pin in MICROSDEXP_PIN_MODE_PWM_OUTPUT first, then send
   // duty 0..255 as the raw Control byte (0 = off, 255 = full). A pin whose
   // capability mask has no PWM bit (PA0, or PA6/PA7 on the six-pin layout) is
-  // rejected with MICROSDEXP_INVALID before bus traffic. On PB3 mode 1 is a
+  // rejected with MICROSDEXP_INVALID before bus traffic. On PA7 mode 1 is a
   // threshold output, not true timer PWM (see the wiki).
   bool pwmWrite(uint8_t pin, uint8_t duty);
 
@@ -392,7 +393,9 @@ class I2CmicroSD {
   // ---- Non-blocking API (never sleeps; call from loop) --------------------
   // Each begin*() submits one command and returns immediately; pollOp() reads
   // STATUS while busy and returns the latched result once it completes. Only
-  // one async operation may be pending at a time.
+  // one async operation may be pending at a time. While an async operation is
+  // pending, synchronous queries and listDir() are refused locally with
+  // MICROSDEXP_INVALID and send no bus traffic.
   bool beginOpenWrite(const char *path, MicroSDExpOp &op);
   bool beginOpenRead(const char *path, MicroSDExpOp &op);
   bool beginClose(MicroSDExpOp &op);

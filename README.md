@@ -10,8 +10,8 @@ FAT/exFAT stack or a level shifter in your application.
 This component is the native ESP-IDF host library for the
 [I²C microSD Expansion](https://github.com/syntax1269/I2C-microSD-Expansion)
 module. It talks to the module
-through `driver/i2c_master.h`, needs **ESP-IDF 5.2 or newer**, and has no
-Arduino framework dependency. The same API family is available for
+through `driver/i2c_master.h`, needs **ESP-IDF 5.2 or newer** (tested on
+ESP-IDF 5.4.5), and has no Arduino framework dependency. The same API family is available for
 [Arduino](https://github.com/syntax1269/I2C-microSD-Expansion_Arduino),
 [CircuitPython](https://github.com/syntax1269/I2C_microSD_Expansion_CircuitPython),
 [MicroPython](https://github.com/syntax1269/I2C_microSD_Expansion_MicroPython) and
@@ -41,7 +41,8 @@ One file is open per module at a time, by design. `close()` and `sync()` are a
 written to the card (and, for `close()`, the file closed), so a clean restart
 sees them. They are **not** a power-failure transaction guarantee. The card may
 still be finishing internal flash work, and a cut during a directory or FAT
-metadata update can damage the filesystem. Use the staged, checksummed pattern
+metadata update can damage the filesystem and may require filesystem repair or
+a reformat. Use the staged, checksummed pattern
 in `examples/ConfigSaveLoad` for settings that must survive an unclean cut.
 
 State is **per instance** by default: each `I2CmicroSD` owns its active-file
@@ -61,8 +62,8 @@ or the bus (the HTTP examples rely on the server task serializing handlers).
 
 ## Requirements
 
-* **ESP-IDF 5.2 or newer**, C++17, and an ESP32, ESP32-S3, ESP32-C3 or other
-  ESP32-family target.
+* **ESP-IDF 5.2 or newer** (tested on ESP-IDF 5.4.5), C++17, and an ESP32,
+  ESP32-S3, ESP32-C3 or other ESP32-family target.
 * An **I²C microSD Expansion module** with a microSD card — FAT16, FAT32 or
   exFAT, or a card the module can format in place (no PC required).
 * Two signal wires plus power. No external level shifter, no external pull-ups.
@@ -78,12 +79,16 @@ or the bus (the HTTP examples rely on the server task serializing handlers).
 | GND | GND |
 | 3.3 V **or** 5 V | Power (choose one — never both) |
 
-* The module handles 3.3 V and 5 V bus logic on the I²C lines.
+* SDA/SCL pass through an on-module level translator: the external side is
+  referenced to VIN (3.3 V or 5 V) so 3.3 V and 5 V host logic is accepted;
+  the MCU side is 3.3 V.
 * 3.3 kΩ pull-ups are fitted on the module. If your board already has them,
   remove the module's via the underside trace cut.
-* Expansion pins are 3.3 V logic. A 5 V WS2812B strip needs a level shifter on
-  its data input. The pin names and valid modes come from the capability frame;
-  see [Expansion pins, PWM and NeoPixel](#expansion-pins-pwm-and-neopixel).
+* Expansion pins are direct 3.3 V MCU pins and are not 5 V tolerant; the
+  absolute maximum is VDD + 0.3 V (3.6 V at VDD = 3.3 V). A 5 V WS2812B strip
+  needs a level shifter on its data input. The pin names and valid modes come
+  from the capability frame; see
+  [Expansion pins, PWM and NeoPixel](#expansion-pins-pwm-and-neopixel).
 
 The pins are passed to `begin()`; there is no separate `Wire.begin()` step.
 See [docs/wiring.md](docs/wiring.md) for the pinout and board notes.
@@ -188,7 +193,7 @@ call: each 64 B chunk is committed and closed on the module before the next
 starts, so an append handle needs no `close()`. A call that spans several
 chunks is **not transactional** — if the bus, card or power fails part-way,
 `appendFile()` returns `false` and the earlier chunks stay in the file. Treat
-the result as a valid prefix, not an all-or-nothing write. Keep one record
+the result as a committed prefix, not an all-or-nothing write. Keep one record
 within one chunk, or add a length/checksum and validate on read (see
 `examples/ConfigSaveLoad`).
 
@@ -256,30 +261,36 @@ if (microSDexp.capabilities(&caps)) {
 A module that predates the capability frame answers `MICROSDEXP_UNSUPPORTED`,
 which is not fatal: the core file, pin and bit-bang API still work.
 
-Bytes 23–29 of the frame carry the pin layout: `pinNameScheme` and six
-`pinValidModes` masks in wire-slot order (PA5, ID 2, ID 3, PA0, PA1, PA4). Scheme
-`0` names ID 2/3 **PB2/PB3**; scheme `1` names them **PA6/PA7**. Each mask bit is
-one mode (`0` digital output, `1` PWM, `2` digital input, `3` input with
-pull-up, `4` analog input); zero means absent. A pre-extension frame that leaves
-all masks zero uses the documented fallback by `expansionPinCount` (six pins:
-scheme `1` with masks `1F 1D 1D 0D 0F 1F`; three pins: scheme `0` with masks
-`1F 0F 0F 00 00 00`). Use `pinSlotName()`, `pinName()`, `pinModeMask()` and
-`pinSupportsMode()` to read the resolved values.
+Bytes 23–29 of the frame carry the pin layout: `pinNameScheme` (always `1`)
+and six `pinValidModes` masks in wire-slot order (PA5, PA6, PA7, PA0, PA1, PA4).
+Logical IDs map 0=PA0, 1=PA1, 2=PA6, 3=PA7, 4=PA4, 5=PA5; any other scheme value
+is normalized to `1`. Each mask bit is one mode (`0` digital output, `1` PWM,
+`2` digital input, `3` input with pull-up, `4` analog input); zero means
+absent. Any non-zero mask block is authoritative for all six slots. A
+pre-extension frame that leaves all masks zero uses the six-pin fallback for
+count 6 (`1F 1D 1D 0D 0F 1F`) and reports scheme `1` with all masks `0x00` for
+any other count. A missing or invalid capability frame uses scheme `1` with
+mask `1F` on every slot and the module remains the authority. Use
+`pinSlotName()`, `pinName()`, `pinModeMask()` and `pinSupportsMode()` to read
+the resolved values.
 
 ### Expansion pins, PWM and NeoPixel
 
-There are two board layouts:
+The six-pin layout is the only supported layout:
 
-| Layout | Pins (wire slots 0..5) | Valid modes |
-|---|---|---|
-| Three-pin | PA5, PB2, PB3 | PA5: all 5 modes + ADC read; PB2: digital + PWM; PB3: digital + threshold-only PWM; PA0/PA1/PA4 absent |
-| Six-pin | PA5, PA6, PA7, PA0, PA1, PA4 | PA5 and PA4: all 5 modes + ADC read; PA6 and PA7: digital + analog input, no PWM (no ADC read command); PA0: digital only; PA1: digital + PWM |
+| Pin (wire slot 0..5) | Valid modes |
+|---|---|
+| PA5 | all 5 modes + ADC read (`0x18`) |
+| PA6 | digital + analog input; no PWM, no ADC read command |
+| PA7 | digital + analog input; no PWM, no ADC read command |
+| PA0 | digital only |
+| PA1 | digital + PWM |
+| PA4 | all 5 modes + ADC read (`0x34`) |
 
-The command names `PB2_SET_MODE` and `PB3_SET_MODE` are legacy slot names for
-logical IDs 2 and 3; on the six-pin layout they address PA6 and PA7. The library
-checks `pinSupportsMode()` before sending `setPinMode()`, `pwmWrite()` or
-`adcPin()`, and rejects an absent pin or unsupported mode with
-`MICROSDEXP_INVALID` and no bus traffic.
+The command names `PA6_SET_MODE` and `PA7_SET_MODE` address logical IDs 2 and 3
+(PA6 and PA7). The library checks `pinSupportsMode()` before sending
+`setPinMode()`, `pwmWrite()` or `adcPin()`, and rejects an absent pin or
+unsupported mode with `MICROSDEXP_INVALID` and no bus traffic.
 
 ```cpp
 microSDexp.setPinMode(MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_MODE_DIGITAL_OUTPUT);
@@ -345,11 +356,24 @@ is the one to check after a sequence of operations.
 | `MICROSDEXP_OPEN_FAIL` | Open rejected (bad path) |
 | `MICROSDEXP_CARD_ERR` | Card / filesystem error |
 | `MICROSDEXP_QUEUE_FULL` | Module queue full |
-| `MICROSDEXP_INVALID` | Bad argument |
+| `MICROSDEXP_INVALID` | Bad argument, or a NACKed/malformed transaction |
 | `MICROSDEXP_OVERFLOW` | Module buffers full |
 | `MICROSDEXP_TIMEOUT` | Operation timed out |
 | `MICROSDEXP_NO_CARD` | No card inserted |
 | `MICROSDEXP_UNSUPPORTED` | Command not implemented by this module |
+
+## Non-blocking API (ESP-IDF)
+
+`beginOpenWrite()`, `beginOpenRead()`, `beginClose()`, `beginFormat()` and
+`beginQuery()` submit one command and return without waiting. Each
+`pollOp()` call performs one `STATUS` read and returns `MICROSDEXP_ASYNC_BUSY`
+(-1), `MICROSDEXP_ASYNC_OK` (0), a module error 1..6, or
+`MICROSDEXP_ASYNC_IOERR` (-2) when the `STATUS` read failed and the operation
+stays pending. A finished token is latched. `writeNow()` and `readNow()` move
+only the bytes that fit now; `0` means try again, not failure.
+`committedBytes()` reports the commit counter. The API is compiled out with
+`-DI2CMICROSD_NO_ASYNC=1`. See [docs/api.rst](docs/api.rst) and the
+`AsyncWrite` example.
 
 ---
 
@@ -429,11 +453,30 @@ More detail in the [wiki](wiki/Home.md), especially
 
 ---
 
+## Raw block mode
+
+This port has no raw-sector API. When the cached capability frame reports raw block mode (`storage_mode == 1`), file, directory, query, format and positioning calls are refused locally with `MICROSDEXP_WRONG_MODE` (`11`) before bus traffic. See the [raw block mode guide](https://github.com/syntax1269/I2C-microSD-Expansion/blob/main/docs/raw-block-mode.md) for the mode contract and warnings.
+
+## Version and verification
+
+`ports.json` at the repository root is the authoritative release version for
+this port. `i2c_microsd_expansion/idf_component.yml` is the package and
+registry manifest synchronized with it by `scripts/validate_versions.py`;
+`docs/conf.py` and `CHANGELOG.md` mirror the same number.
+
+Declared minimum: ESP-IDF 5.2, the first release with the `driver/i2c_master.h`
+API used here. Tested version: ESP-IDF 5.4.5. Host-side error-path tests
+(`tests/host/test_transaction_errors.cpp`, 8 tests) run with a host C++17
+compiler against stub headers; see [tests/host/README.md](tests/host/README.md)
+for the command and what they prove. They do not replace an ESP-IDF build or a
+bench run with a module.
+
 ## Documentation
 
 * API reference and build notes: [docs/index.rst](docs/index.rst) —
   published at <https://i2c-microsd-expansion-esp-idf.readthedocs.io/>
 * Ready-to-run projects: [examples/](examples/)
+* Host tests: [tests/host/README.md](tests/host/README.md)
 * Deeper technical notes: [wiki/Home.md](wiki/Home.md)
 
 Build the docs locally with:
