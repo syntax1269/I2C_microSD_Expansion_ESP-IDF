@@ -92,6 +92,16 @@ Transport and status (advanced)
    scale with the bus clock unless ``scale`` is false — which is how
    :cpp:func:`I2CmicroSD::format` gets its unscaled 300 s budget.
 
+   :cpp:func:`I2CmicroSD::sync` waits for committed bytes without closing. With a
+   writable streaming handle and zero bytes written in the session, it returns
+   ``true`` without polling and keeps a latched error. While an async operation
+   is pending, ``sync()`` refuses locally with ``MICROSDEXP_INVALID`` and sends no
+   transaction. In revision 2, ``exists()``, ``isDirectory()``, ``fileSize()``
+   and ``fileSize64()`` refuse locally with ``MICROSDEXP_INVALID`` and no bus
+   traffic while a writable streaming handle is open so they cannot replace the
+   commit counter in ``STATUS.result``. Read-only and append handles may query;
+   queries leave the file cursor and read stream intact.
+
 .. cpp:function:: bool I2CmicroSD::cardPresentRaw()
 
    Raw card-detect query used internally to classify a failed command. It does
@@ -579,3 +589,9 @@ The source also keeps a few ``Tinyi2cStorage`` / ``I2CSDMODULE_MINIMAL`` guards
 for source compatibility with the small-host ports. Neither is ever defined in
 an ESP-IDF build, so the full API is what you get; they only affect the
 compatibility no-op fallbacks if you define them yourself.
+
+
+Ownership and concurrency
+-------------------------
+
+Multiple modules at different addresses on one bus are supported with separate driver instances. One active host controller owns each module/address; one active file session and one async operation are allowed per module. Two instances can share a bus, but their independence is state, not concurrency. The library is not reentrant, interrupt-safe or thread-safe and supplies no shared-bus lock: serialize bus access across tasks, never call from an ISR, and do not make concurrent calls on the same instance. See the shared contract in ``docs/concurrency-and-ownership.md``.
